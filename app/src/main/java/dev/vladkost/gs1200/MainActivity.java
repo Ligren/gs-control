@@ -18,26 +18,30 @@ import android.bluetooth.le.ScanCallback;
 import android.bluetooth.le.ScanResult;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
+import android.view.WindowInsets;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 /**
- * One screen: find the station, show what it reports, and change the few
- * settings that matter when it sits between the wall and a home server.
- * Bluetooth only; the app has no internet permission.
+ * One screen: find the station, show what it reports, and change its
+ * settings. Bluetooth only; the app has no internet permission.
  */
 @SuppressLint("MissingPermission") // both Bluetooth permissions are checked in ready()
 public class MainActivity extends Activity {
@@ -46,26 +50,33 @@ public class MainActivity extends Activity {
     };
     private static final String PREF_ADDRESS = "address";
     private static final int LOG_LINES = 80;
+    private static final String[] ZONES = {"AC", "DC", "Flashlight", "USB"};
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Protocol.Parser parser = new Protocol.Parser();
     private final Protocol.State state = new Protocol.State();
     private final Map<String, String> found = new LinkedHashMap<>();
     private final ArrayDeque<String> log = new ArrayDeque<>();
+    /** Each control registers how to refresh itself from the state. */
+    private final List<Runnable> binders = new ArrayList<>();
 
     private BluetoothAdapter adapter;
     private BluetoothGatt gatt;
     private BluetoothGattCharacteristic tx;
     private boolean scanning;
     private boolean linked;
+    private String statusText = "";
+    private String shown = "";
 
     private SharedPreferences prefs;
-    private TextView status, battery, power, times, modeLine, faults, logView;
-    private LinearLayout devices, controls;
-    private Button scanBtn, acBtn, dcBtn, usbBtn, modeStd, modeEco, modeOn, hz50, hz60, logBtn;
-    private TextView hzLine, portsLine, infoLine, title;
-    private final java.util.List<Runnable> binders = new java.util.ArrayList<>();
-    private String shown = "";
+    private TextView title, status, linkBtn, findBtn, emptyText, summary, portsLine, faultText, modeNote, hzNote, info, logView;
+    private View statusDot, faultCard;
+    private LinearLayout devices, empty, dash;
+    private GaugeView gauge;
+    private Ui.Stat inStat, outStat, acStat;
+    private Ui.Tile acTile, dcTile, usbTile;
+    private Ui.Segments modeSeg, hzSeg;
+    private Ui.ValueRow timerRow, logRow;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -101,209 +112,310 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- UI
 
+    private int dp(float v) {
+        return Ui.dp(this, v);
+    }
+
     private View buildUi() {
-        int pad = dp(18);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(pad, pad * 2, pad, pad);
+        LinearLayout root = Ui.col(this);
+        int pad = dp(16);
+        root.setPadding(pad, dp(10), pad, dp(24));
 
-        title = text("UGREEN PowerRoam", 22, 0xFFFFFFFF);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        root.addView(title);
-        status = text("", 14, 0xFF9AA4AE);
-        root.addView(status);
+        // Header: model, link state, connect / disconnect.
+        LinearLayout head = Ui.row(this);
+        LinearLayout names = Ui.col(this);
+        title = Ui.medium(this, "UGREEN PowerRoam", 24, Ui.TEXT);
+        names.addView(title);
+        LinearLayout st = Ui.row(this);
+        statusDot = new View(this);
+        LinearLayout.LayoutParams dotP = new LinearLayout.LayoutParams(dp(8), dp(8));
+        dotP.rightMargin = dp(7);
+        st.addView(statusDot, dotP);
+        status = Ui.text(this, "", 13, Ui.MUTED);
+        st.addView(status);
+        st.setPadding(0, dp(3), 0, 0);
+        names.addView(st);
+        head.addView(names, Ui.weighted());
+        TextView help = Ui.pill(this, "?", Ui.RAISED, Ui.TEXT);
+        help.setContentDescription("Help");
+        help.setOnClickListener(v -> Help.show(this));
+        LinearLayout.LayoutParams helpP = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        helpP.rightMargin = dp(8);
+        head.addView(help, helpP);
+        linkBtn = Ui.pill(this, "Disconnect", Ui.RAISED, Ui.TEXT);
+        linkBtn.setOnClickListener(v -> toggleScan());
+        head.addView(linkBtn);
+        root.addView(head);
 
-        scanBtn = button("Find station", v -> toggleScan());
-        root.addView(scanBtn);
-        devices = new LinearLayout(this);
-        devices.setOrientation(LinearLayout.VERTICAL);
-        root.addView(devices);
+        // Not connected: what to do, and the stations in range.
+        empty = Ui.card(this, null);
+        empty.setGravity(Gravity.CENTER_HORIZONTAL);
+        emptyText = Ui.text(this, "", 15, Ui.MUTED);
+        emptyText.setGravity(Gravity.CENTER);
+        emptyText.setPadding(dp(8), dp(22), dp(8), dp(18));
+        empty.addView(emptyText);
+        findBtn = Ui.pill(this, "Find station", Ui.GREEN, 0xFF06281C);
+        findBtn.setOnClickListener(v -> toggleScan());
+        empty.addView(findBtn, Ui.fill());
+        devices = Ui.col(this);
+        devices.setPadding(0, dp(10), 0, 0);
+        empty.addView(devices, Ui.fill());
+        TextView how = Ui.medium(this, "New here? See how it works", 14, Ui.GREEN);
+        how.setGravity(Gravity.CENTER);
+        how.setPadding(0, dp(16), 0, dp(6));
+        how.setOnClickListener(v -> Help.show(this));
+        empty.addView(how, Ui.fill());
+        root.addView(empty, Ui.top(this, 18));
 
-        battery = text("", 44, 0xFF3DDC84);
-        battery.setTypeface(Typeface.DEFAULT_BOLD);
-        root.addView(battery);
-        power = text("", 16, 0xFFFFFFFF);
-        root.addView(power);
-        portsLine = text("", 14, 0xFF9AA4AE);
-        root.addView(portsLine);
-        times = text("", 14, 0xFF9AA4AE);
-        root.addView(times);
-        faults = text("", 14, 0xFFFF6B6B);
-        root.addView(faults);
+        dash = Ui.col(this);
+        root.addView(dash, Ui.fill());
+        buildDash();
 
-        controls = new LinearLayout(this);
-        controls.setOrientation(LinearLayout.VERTICAL);
-        controls.addView(header("Work mode"));
-        modeLine = text("", 14, 0xFF9AA4AE);
-        controls.addView(modeLine);
-        LinearLayout modes = row();
-        modeStd = button("Standard", v -> setMode(Protocol.MODE_STANDARD));
-        modeEco = button("Power-Saving", v -> setMode(Protocol.MODE_POWER_SAVING));
-        modeOn = button("Always-On", v -> setMode(Protocol.MODE_ALWAYS_ON));
-        modes.addView(modeStd, weight());
-        modes.addView(modeEco, weight());
-        modes.addView(modeOn, weight());
-        controls.addView(modes);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(Ui.BG);
+        scroll.setFillViewport(true);
+        scroll.addView(root);
+        // Edge to edge: keep the content clear of the status and navigation bars.
+        scroll.setOnApplyWindowInsetsListener((v, insets) -> {
+            Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+            v.setPadding(0, bars.top, 0, bars.bottom);
+            return insets;
+        });
+        return scroll;
+    }
 
-        controls.addView(header("Outputs"));
-        LinearLayout outs = row();
-        acBtn = button("AC", v -> toggle(Protocol.SW_AC));
-        dcBtn = button("DC", v -> toggle(Protocol.SW_DC));
-        usbBtn = button("USB", v -> toggle(Protocol.SW_USB));
-        outs.addView(acBtn, weight());
-        outs.addView(dcBtn, weight());
-        outs.addView(usbBtn, weight());
-        controls.addView(outs);
-        controls.addView(picker("Flashlight", new String[] {"Off", "Low", "High", "Strobe", "SOS"},
+    private void buildDash() {
+        // Battery ring with the three power figures under it.
+        LinearLayout hero = Ui.card(this, null);
+        gauge = new GaugeView(this);
+        hero.addView(gauge, Ui.fill());
+        summary = Ui.text(this, "", 14, Ui.MUTED);
+        summary.setGravity(Gravity.CENTER);
+        summary.setPadding(0, 0, 0, dp(14));
+        hero.addView(summary, Ui.fill());
+        LinearLayout stats = Ui.row(this);
+        inStat = new Ui.Stat(this, "Input", Ui.BLUE);
+        outStat = new Ui.Stat(this, "Output", Ui.AMBER);
+        acStat = new Ui.Stat(this, "AC load", Ui.TEXT);
+        stats.addView(inStat.view, Ui.weighted());
+        stats.addView(outStat.view, Ui.weighted());
+        stats.addView(acStat.view, Ui.weighted());
+        hero.addView(stats, Ui.fill());
+        dash.addView(hero, Ui.top(this, 18));
+
+        faultCard = Ui.col(this);
+        faultCard.setBackground(Ui.box(this, Ui.tint(Ui.RED, 0x22), Ui.tint(Ui.RED, 0x99), 18));
+        faultCard.setPadding(dp(18), dp(14), dp(18), dp(14));
+        faultText = Ui.medium(this, "", 14.5f, Ui.RED);
+        ((LinearLayout) faultCard).addView(faultText);
+        dash.addView(faultCard, Ui.top(this, 12));
+
+        // Outputs.
+        LinearLayout outs = Ui.card(this, "Outputs");
+        LinearLayout tiles = Ui.row(this);
+        acTile = new Ui.Tile(this, "AC");
+        dcTile = new Ui.Tile(this, "DC");
+        usbTile = new Ui.Tile(this, "USB");
+        acTile.view.setOnClickListener(v -> toggle(Protocol.SW_AC));
+        dcTile.view.setOnClickListener(v -> toggle(Protocol.SW_DC));
+        usbTile.view.setOnClickListener(v -> toggle(Protocol.SW_USB));
+        LinearLayout.LayoutParams mid = Ui.weighted();
+        mid.leftMargin = dp(10);
+        mid.rightMargin = dp(10);
+        tiles.addView(acTile.view, Ui.weighted());
+        tiles.addView(dcTile.view, mid);
+        tiles.addView(usbTile.view, Ui.weighted());
+        outs.addView(tiles, Ui.fill());
+        portsLine = Ui.text(this, "", 12.5f, Ui.MUTED);
+        portsLine.setPadding(dp(4), dp(12), 0, dp(4));
+        outs.addView(portsLine);
+        outs.addView(Ui.divider(this));
+        outs.addView(picker("Flashlight", null, new String[] {"Off", "Low", "High", "Strobe", "SOS"},
             new int[] {0, 1, 2, 3, 4}, () -> state.lamp, v -> send(Protocol.setByte(Protocol.CMD_LAMP, v))));
-        Button standby = button("Standby: switch every output off", v -> confirm(
-            "Switch every output off?",
+        outs.addView(Ui.divider(this));
+        Ui.ValueRow standby = new Ui.ValueRow(this, "Standby", "Switches every output off at once.");
+        standby.value.setTextColor(Ui.RED);
+        standby.set("Turn off");
+        standby.view.setOnClickListener(v -> confirm("Switch every output off?",
             "AC, DC, USB and the flashlight all go off. Anything plugged in loses power.",
             () -> setFlag(Protocol.SW_STANDBY, true)));
-        controls.addView(standby);
+        outs.addView(standby.view);
+        dash.addView(outs, Ui.top(this, 12));
 
-        controls.addView(header("AC frequency"));
-        hzLine = text("", 14, 0xFF9AA4AE);
-        controls.addView(hzLine);
-        LinearLayout hz = row();
-        hz50 = button("50 Hz", v -> setHz(false));
-        hz60 = button("60 Hz", v -> setHz(true));
-        hz.addView(hz50, weight());
-        hz.addView(hz60, weight());
-        controls.addView(hz);
+        // Work mode.
+        LinearLayout mode = Ui.card(this, "Work mode");
+        int[] modes = {Protocol.MODE_STANDARD, Protocol.MODE_POWER_SAVING, Protocol.MODE_ALWAYS_ON};
+        modeSeg = new Ui.Segments(this, new String[] {"Standard", "Power-Saving", "Always-On"},
+            i -> send(Protocol.setWorkMode(modes[i])));
+        mode.addView(modeSeg.view, Ui.fill());
+        modeNote = note(mode);
+        dash.addView(mode, Ui.top(this, 12));
 
-        controls.addView(header("Battery and charging"));
-        controls.addView(flag("Battery preservation", Protocol.SW_HEALTH, false,
-            "Stops charging at 90 % and cuts every output when the battery is under 10 %."));
-        controls.addView(flag("Quiet mode", Protocol.SW_QUIET, false,
-            "Charges more slowly so the fan stays quieter."));
-        controls.addView(flag("U-Turbo", Protocol.SW_UTURBO, false,
-            "Lets the AC sockets run devices above the rated wattage."));
-        controls.addView(picker("DC charge current", new String[] {"4 A", "6 A", "8 A"},
+        // AC frequency.
+        LinearLayout hz = Ui.card(this, "AC frequency");
+        hzSeg = new Ui.Segments(this, new String[] {"50 Hz", "60 Hz"}, i -> setFlag(Protocol.SW_AC_HZ, i == 1));
+        hz.addView(hzSeg.view, Ui.fill());
+        hzNote = note(hz);
+        dash.addView(hz, Ui.top(this, 12));
+
+        // Battery and charging.
+        LinearLayout bat = Ui.card(this, "Battery and charging");
+        bat.addView(flag("Battery preservation", Protocol.SW_HEALTH, false,
+            "Stops charging at 90 %; cuts outputs under 10 %."));
+        bat.addView(Ui.divider(this));
+        bat.addView(flag("Quiet mode", Protocol.SW_QUIET, false, "Charges more slowly so the fan stays quieter."));
+        bat.addView(Ui.divider(this));
+        bat.addView(flag("U-Turbo", Protocol.SW_UTURBO, false, "Lets the AC sockets run devices above the rated wattage."));
+        bat.addView(Ui.divider(this));
+        bat.addView(picker("DC charge current", null, new String[] {"4 A", "6 A", "8 A"},
             new int[] {0, 1, 2}, () -> state.dcCurrent, v -> send(Protocol.setByte(Protocol.CMD_DC_CURRENT, v))));
-        controls.addView(picker("Low-battery alert at", new String[] {"5 %", "10 %", "20 %"},
+        bat.addView(Ui.divider(this));
+        bat.addView(picker("Low-battery alert", null, new String[] {"5 %", "10 %", "20 %"},
             new int[] {0, 1, 2}, () -> state.lowAlert, v -> send(Protocol.setByte(Protocol.CMD_LOW_ALERT, v))));
+        bat.addView(Ui.divider(this));
+        timerRow = new Ui.ValueRow(this, "Shut-off timer", "");
+        timerRow.view.setOnClickListener(v -> timerDialog());
+        bat.addView(timerRow.view);
+        dash.addView(bat, Ui.top(this, 12));
 
-        controls.addView(header("Shut-off timer"));
-        Button timer = button("", v -> timerDialog());
-        binders.add(() -> timer.setText(timerText()));
-        controls.addView(timer);
-
-        controls.addView(header("Screen, sounds, lock"));
-        controls.addView(picker("Screen brightness", new String[] {"High", "Standard", "Low"},
+        // Screen, sounds, lock.
+        LinearLayout scr = Ui.card(this, "Screen, sounds, lock");
+        scr.addView(picker("Screen brightness", null, new String[] {"High", "Standard", "Low"},
             new int[] {0, 1, 2}, () -> state.screenLight, v -> send(Protocol.setByte(Protocol.CMD_SCREEN_LIGHT, v))));
-        controls.addView(picker("Screen off", new String[] {"After 10 s", "After 30 s", "After 1 min", "After 5 min", "After 30 min", "Never"},
+        scr.addView(Ui.divider(this));
+        scr.addView(picker("Screen off", null,
+            new String[] {"After 10 s", "After 30 s", "After 1 min", "After 5 min", "After 30 min", "Never"},
             new int[] {0, 1, 2, 3, 4, 5}, () -> state.screenTime, v -> send(Protocol.setByte(Protocol.CMD_SCREEN_TIME, v))));
-        controls.addView(flag("Key beep", Protocol.SW_KEY_BEEP_OFF, true, null));
-        controls.addView(flag("Warning sounds", Protocol.SW_WARNING_SOUND, false, null));
-        controls.addView(flag("Child lock", Protocol.SW_LOCK, false, "Locks the buttons on the station."));
+        scr.addView(Ui.divider(this));
+        scr.addView(flag("Key beep", Protocol.SW_KEY_BEEP_OFF, true, null));
+        scr.addView(Ui.divider(this));
+        scr.addView(flag("Warning sounds", Protocol.SW_WARNING_SOUND, false, null));
+        scr.addView(Ui.divider(this));
+        scr.addView(flag("Child lock", Protocol.SW_LOCK, false, "Locks the buttons on the station."));
+        dash.addView(scr, Ui.top(this, 12));
 
-        controls.addView(header("Maintenance"));
-        controls.addView(button("Run self-check", v -> {
+        // Maintenance.
+        LinearLayout mt = Ui.card(this, "Maintenance");
+        Ui.ValueRow check = new Ui.ValueRow(this, "Self-check", "Any problem shows at the top as a fault.");
+        check.set("Run");
+        check.view.setOnClickListener(v -> {
             send(Protocol.selfCheck());
-            setStatus("Self-check requested. Any problem shows above as a fault.");
-        }));
-        infoLine = text("", 13, 0xFF9AA4AE);
-        infoLine.setTextIsSelectable(true);
-        controls.addView(infoLine);
-        root.addView(controls);
-
-        logBtn = button("Show raw log", v -> {
+            setStatus("Self-check requested");
+        });
+        mt.addView(check.view);
+        mt.addView(Ui.divider(this));
+        info = Ui.text(this, "", 12.5f, Ui.MUTED);
+        info.setTextIsSelectable(true);
+        info.setLineSpacing(dp(3), 1f);
+        info.setPadding(dp(4), dp(12), dp(4), dp(12));
+        mt.addView(info);
+        mt.addView(Ui.divider(this));
+        logRow = new Ui.ValueRow(this, "Raw log", "The bytes exchanged with the station.");
+        logRow.set("Show");
+        logRow.view.setOnClickListener(v -> {
             boolean show = logView.getVisibility() != View.VISIBLE;
             logView.setVisibility(show ? View.VISIBLE : View.GONE);
-            logBtn.setText(show ? "Hide raw log" : "Show raw log");
+            logRow.set(show ? "Hide" : "Show");
         });
-        root.addView(logBtn);
-        logView = text("", 11, 0xFF9AA4AE);
+        mt.addView(logRow.view);
+        logView = Ui.text(this, "", 10.5f, Ui.MUTED);
         logView.setTypeface(Typeface.MONOSPACE);
         logView.setTextIsSelectable(true);
         logView.setVisibility(View.GONE);
-        root.addView(logView);
+        mt.addView(logView);
+        dash.addView(mt, Ui.top(this, 12));
+    }
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(root);
-        return scroll;
+    private TextView note(LinearLayout card) {
+        TextView t = Ui.text(this, "", 12.5f, Ui.MUTED);
+        t.setPadding(dp(4), dp(10), dp(4), 0);
+        card.addView(t);
+        return t;
     }
 
     /** Everything the screen shows, so an unchanged report doesn't redraw it. */
     private String fingerprint() {
-        return linked + "|" + scanning + "|" + state.batteryPercent + "|" + state.inputW + "|" + state.outputW + "|" + state.acW
-            + "|" + state.chargeMin + "|" + state.dischargeMin + "|" + state.workMode + "|" + state.faults + "|" + state.timerOn
-            + "|" + (state.switches == null ? "" : Protocol.hex(state.switches))
-            + "|" + (state.timer == null ? "" : Protocol.hex(state.timer)) + "|" + java.util.Arrays.toString(state.portsW)
-            + "|" + state.lamp + "|" + state.screenLight + "|" + state.screenTime + "|" + state.dcCurrent + "|" + state.lowAlert
-            + "|" + state.versions + "|" + state.expansionSoc + "|" + state.serial + "|" + java.util.Arrays.toString(state.ports2200W);
+        return linked + "|" + scanning + "|" + (gatt != null) + "|" + statusText + "|" + state.batteryPercent + "|" + state.inputW
+            + "|" + state.outputW + "|" + state.acW + "|" + state.chargeMin + "|" + state.dischargeMin + "|" + state.workMode
+            + "|" + state.faults + "|" + (state.switches == null ? "" : Protocol.hex(state.switches))
+            + "|" + (state.timer == null ? "" : Protocol.hex(state.timer)) + "|" + Arrays.toString(state.portsW)
+            + "|" + Arrays.toString(state.ports2200W) + "|" + state.lamp + "|" + state.screenLight + "|" + state.screenTime
+            + "|" + state.dcCurrent + "|" + state.lowAlert + "|" + state.versions + "|" + state.expansionSoc + "|" + state.serial;
     }
 
     private void render() {
         String fp = fingerprint();
         if (fp.equals(shown)) return;
         shown = fp;
-        boolean on = linked;
-        controls.setVisibility(on ? View.VISIBLE : View.GONE);
-        battery.setVisibility(on ? View.VISIBLE : View.GONE);
-        power.setVisibility(on ? View.VISIBLE : View.GONE);
-        times.setVisibility(on ? View.VISIBLE : View.GONE);
-        portsLine.setVisibility(on ? View.VISIBLE : View.GONE);
-        scanBtn.setText(on ? "Disconnect" : scanning ? "Stop searching" : "Find station");
-        if (!on) {
-            faults.setText("");
-            return;
-        }
 
-        battery.setText(state.batteryPercent < 0 ? "-- %" : state.batteryPercent + " %");
-        power.setText("In " + watts(state.inputW) + "   Out " + watts(state.outputW) + "   AC " + watts(state.acW));
-        String t = "";
-        if (state.chargeMin > 0) t += "Full in about " + span(state.chargeMin) + ".  ";
-        if (state.dischargeMin > 0 && state.outputW > 0) t += "Runs about " + span(state.dischargeMin) + " at this load.";
-        if (state.timerKnown && state.timerOn) t += "\nA shut-off timer is set; see below.";
+        boolean connecting = gatt != null && !linked;
+        title.setText("UGREEN " + state.modelName());
+        status.setText(statusText);
+        statusDot.setBackground(Ui.box(this, linked ? Ui.GREEN : connecting || scanning ? Ui.AMBER : 0xFF4A5666, 0, 8));
+        linkBtn.setVisibility(linked || connecting ? View.VISIBLE : View.GONE);
+        linkBtn.setText(linked ? "Disconnect" : "Cancel");
+        empty.setVisibility(linked ? View.GONE : View.VISIBLE);
+        dash.setVisibility(linked ? View.VISIBLE : View.GONE);
+        findBtn.setVisibility(connecting ? View.GONE : View.VISIBLE);
+        findBtn.setText(scanning ? "Stop searching" : "Find station");
+        emptyText.setText(connecting ? "Connecting to the station..."
+            : scanning ? "Looking for stations nearby.\nIt shows up as \"ugreen gs...\"."
+            : "Switch the station on and keep the phone near it.");
+        if (!linked) return;
+
+        // Hero.
+        boolean charging = state.inputW > 0;
+        boolean draining = state.outputW > 0 && state.inputW <= 0;
+        gauge.set(state.batteryPercent, charging ? "Charging" : draining ? "On battery" : "Idle");
+        String s = "";
+        if (charging && state.chargeMin > 0) s = "Full in about " + span(state.chargeMin);
+        else if (state.outputW > 0 && state.dischargeMin > 0) s = "Runs about " + span(state.dischargeMin) + " at this load";
+        else if (state.batteryPercent >= 0) s = "Nothing is drawing power";
         for (Map.Entry<Integer, Integer> e : state.expansionSoc.entrySet()) {
-            t += "\nExpansion battery " + e.getKey() + ": " + e.getValue() + " %";
+            s += "\nExpansion battery " + e.getKey() + ": " + e.getValue() + " %";
         }
-        times.setText(t.trim());
+        summary.setText(s);
+        inStat.set(watts(state.inputW));
+        outStat.set(watts(state.outputW));
+        acStat.set(watts(state.acW));
+
+        StringBuilder fl = new StringBuilder();
+        for (int code : state.faults) fl.append(fl.length() == 0 ? "" : "\n").append(Faults.name(code));
+        faultText.setText(fl);
+        faultCard.setVisibility(fl.length() == 0 ? View.GONE : View.VISIBLE);
+
+        // Outputs.
+        boolean known = state.switches != null;
         int[] pw = state.portsW;
         int[] px = state.modelCode().equals("22") ? state.ports2200W : null;
+        int usbW = pw == null ? -1 : pw[0] + pw[1] + pw[2] + pw[3] + (px == null ? 0 : px[0] + px[1]);
+        acTile.set(known, state.sw(Protocol.SW_AC), watts(state.acW));
+        dcTile.set(known, state.sw(Protocol.SW_DC), watts(pw == null ? -1 : pw[4]));
+        usbTile.set(known, state.sw(Protocol.SW_USB), watts(usbW));
         portsLine.setText(pw == null ? "" : "USB-C " + pw[0] + " / " + pw[1] + (px == null ? "" : " / " + px[0] + " / " + px[1])
-            + " W   USB-A " + pw[2] + " / " + pw[3] + " W   DC " + pw[4] + " W" + (px == null ? "" : "   RV " + px[2] + " W"));
-        title.setText("UGREEN " + state.modelName());
-        infoLine.setText((state.versions == null ? "Firmware: not reported yet." : "Firmware: " + state.versions)
-            + (state.serial == null ? "" : "\nSerial: " + state.serial));
-        for (Runnable b : binders) b.run();
-        StringBuilder fl = new StringBuilder();
-        for (int code : state.faults) fl.append(fl.length() == 0 ? "Fault: " : "\nFault: ").append(Faults.name(code));
-        faults.setText(fl);
+            + " W  ·  USB-A " + pw[2] + " / " + pw[3] + " W" + (px == null ? "" : "  ·  RV " + px[2] + " W"));
 
-        modeLine.setText("Now: " + Protocol.modeName(state.workMode)
-            + (state.workMode == Protocol.MODE_ALWAYS_ON ? "" : ". For backup power use Always-On."));
-        mark(modeStd, state.workMode == Protocol.MODE_STANDARD);
-        mark(modeEco, state.workMode == Protocol.MODE_POWER_SAVING);
-        mark(modeOn, state.workMode == Protocol.MODE_ALWAYS_ON);
-
-        boolean known = state.switches != null;
-        outBtn(acBtn, "AC", known, state.sw(Protocol.SW_AC));
-        outBtn(dcBtn, "DC", known, state.sw(Protocol.SW_DC));
-        outBtn(usbBtn, "USB", known, state.sw(Protocol.SW_USB));
-
+        // Mode and frequency.
+        modeSeg.select(state.workMode == Protocol.MODE_STANDARD ? 0 : state.workMode == Protocol.MODE_POWER_SAVING ? 1
+            : state.workMode == Protocol.MODE_ALWAYS_ON ? 2 : -1);
+        modeNote.setText(state.workMode == Protocol.MODE_ALWAYS_ON ? "Outputs stay on however little is plugged in."
+            : "For backup power use Always-On, so the outputs don't switch off at a low draw.");
         boolean sixty = state.sw(Protocol.SW_AC_HZ);
         boolean acOn = state.sw(Protocol.SW_AC);
-        hzLine.setText(!known ? "Not reported yet." : "Now: " + (sixty ? "60 Hz" : "50 Hz")
-            + ". It must match the wall supply (60 Hz in the US), or the station faults with F45 when AC is on."
-            + (acOn ? "\nTurn AC off to change it." : ""));
-        hz50.setEnabled(known && !acOn);
-        hz60.setEnabled(known && !acOn);
-        mark(hz50, known && !sixty);
-        mark(hz60, known && sixty);
-    }
+        hzSeg.select(!known ? -1 : sixty ? 1 : 0);
+        hzSeg.enabled(known && !acOn);
+        hzNote.setText(acOn ? "Turn AC off to change it. It must match the wall supply: 60 Hz in the US."
+            : "Must match the wall supply (60 Hz in the US), or the station faults when AC is on.");
 
-    private void outBtn(Button b, String name, boolean known, boolean on) {
-        b.setEnabled(known);
-        b.setText(name + (known ? (on ? ": on" : ": off") : ": ?"));
-        mark(b, known && on);
-    }
+        // Timer.
+        byte[] t = state.timer;
+        boolean timerOn = t != null && ((t[4] | t[5]) != 0);
+        timerRow.set(t == null ? "--" : timerOn ? "On" : "Off");
+        timerRow.note(timerOn ? timerText(t) : "Switches outputs off after a time or at a battery level.");
 
-    private void mark(Button b, boolean active) {
-        b.setTextColor(active ? 0xFF3DDC84 : 0xFFFFFFFF);
-        b.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        info.setText("Firmware  " + (state.versions == null ? "not reported yet" : state.versions)
+            + "\nSerial  " + (state.serial == null ? "not reported yet" : state.shortSerial()));
+        for (Runnable b : binders) b.run();
     }
 
     private static String watts(int w) {
@@ -316,7 +428,8 @@ public class MainActivity extends Activity {
     }
 
     private void setStatus(String s) {
-        status.setText(s);
+        statusText = s;
+        render();
     }
 
     private void addLog(String line) {
@@ -327,211 +440,24 @@ public class MainActivity extends Activity {
         logView.setText(sb);
     }
 
-    // ---------------------------------------------------------------- scan
-
-    private void autoConnect() {
-        if (adapter == null || !adapter.isEnabled()) {
-            setStatus("Turn Bluetooth on, then tap Find station.");
-            return;
-        }
-        String saved = prefs.getString(PREF_ADDRESS, null);
-        if (saved != null) connect(saved);
-        else startScan();
-    }
-
-    private void toggleScan() {
-        if (!ready()) {
-            requestPermissions(PERMS, 1);
-            return;
-        }
-        if (linked || gatt != null) {
-            prefs.edit().remove(PREF_ADDRESS).apply();
-            closeGatt();
-            setStatus("Disconnected.");
-            render();
-        } else if (scanning) {
-            stopScan();
-            setStatus("Search stopped.");
-            render();
-        } else {
-            startScan();
-        }
-    }
-
-    private final ScanCallback scanCb = new ScanCallback() {
-        @Override
-        public void onScanResult(int type, ScanResult r) {
-            String name = r.getScanRecord() == null ? null : r.getScanRecord().getDeviceName();
-            if (name == null) name = r.getDevice().getName();
-            if (name == null) return;
-            String address = r.getDevice().getAddress();
-            if (found.containsKey(address)) return;
-            found.put(address, name);
-            final String label = name;
-            boolean likely = name.toLowerCase().contains("ugreen");
-            Button b = button((likely ? "★ " : "") + label + "\n" + address, v -> connect(address));
-            if (likely) devices.addView(b, 0);
-            else devices.addView(b);
-        }
-
-        @Override
-        public void onScanFailed(int error) {
-            scanning = false;
-            setStatus("Search failed (code " + error + ").");
-            render();
-        }
-    };
-
-    private void startScan() {
-        if (adapter == null || !adapter.isEnabled()) {
-            setStatus("Turn Bluetooth on, then tap Find station.");
-            return;
-        }
-        BluetoothLeScanner s = adapter.getBluetoothLeScanner();
-        if (s == null) return;
-        found.clear();
-        devices.removeAllViews();
-        scanning = true;
-        s.startScan(scanCb);
-        setStatus("Searching. The station shows up as \"ugreen gs...\"; tap it.");
-        render();
-        ui.postDelayed(() -> {
-            if (scanning) {
-                stopScan();
-                setStatus(found.isEmpty() ? "Nothing found. Is the station on and near the phone?" : "Tap the station to connect.");
-                render();
-            }
-        }, 20_000);
-    }
-
-    private void stopScan() {
-        if (!scanning) return;
-        scanning = false;
-        BluetoothLeScanner s = adapter == null ? null : adapter.getBluetoothLeScanner();
-        if (s != null && ready()) s.stopScan(scanCb);
-    }
-
-    // ---------------------------------------------------------------- link
-
-    private void connect(String address) {
-        stopScan();
-        devices.removeAllViews();
-        closeGatt();
-        parser.reset();
-        setStatus("Connecting to " + address + "...");
-        BluetoothDevice d = adapter.getRemoteDevice(address);
-        gatt = d.connectGatt(this, false, gattCb, BluetoothDevice.TRANSPORT_LE);
-        prefs.edit().putString(PREF_ADDRESS, address).apply();
-        render();
-    }
-
-    private void closeGatt() {
-        linked = false;
-        tx = null;
-        if (gatt != null) {
-            gatt.disconnect();
-            gatt.close();
-            gatt = null;
-        }
-    }
-
-    private final BluetoothGattCallback gattCb = new BluetoothGattCallback() {
-        @Override
-        public void onConnectionStateChange(BluetoothGatt g, int st, int newState) {
-            if (newState == BluetoothProfile.STATE_CONNECTED) {
-                g.requestMtu(500);
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                ui.post(() -> {
-                    if (g != gatt) return;
-                    closeGatt();
-                    setStatus("Connection lost (status " + st + "). Tap Find station to reconnect.");
-                    render();
-                });
-            }
-        }
-
-        @Override
-        public void onMtuChanged(BluetoothGatt g, int mtu, int st) {
-            g.discoverServices();
-        }
-
-        @Override
-        public void onServicesDiscovered(BluetoothGatt g, int st) {
-            BluetoothGattService svc = g.getService(UUID.fromString(Protocol.SERVICE));
-            BluetoothGattCharacteristic rx = svc == null ? null : svc.getCharacteristic(UUID.fromString(Protocol.NOTIFY_CHAR));
-            BluetoothGattCharacteristic w = svc == null ? null : svc.getCharacteristic(UUID.fromString(Protocol.WRITE_CHAR));
-            BluetoothGattDescriptor cccd = rx == null ? null : rx.getDescriptor(UUID.fromString(Protocol.CCCD));
-            if (w == null || cccd == null) {
-                ui.post(() -> {
-                    prefs.edit().remove(PREF_ADDRESS).apply();
-                    closeGatt();
-                    setStatus("That device is not a PowerRoam station (no ABF0 service).");
-                    render();
-                });
-                return;
-            }
-            tx = w;
-            g.setCharacteristicNotification(rx, true);
-            g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
-        }
-
-        @Override
-        public void onDescriptorWrite(BluetoothGatt g, BluetoothGattDescriptor d, int st) {
-            ui.post(() -> {
-                linked = true;
-                setStatus("Connected. Waiting for the station's readings...");
-                render();
-                send(Protocol.requestSerial());
-                ui.postDelayed(() -> send(Protocol.requestVersions()), 600);
-            });
-        }
-
-        @Override
-        public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic c, byte[] value) {
-            ui.post(() -> {
-                if (logView.getVisibility() == View.VISIBLE) addLog("< " + Protocol.hexTrimmed(value));
-                boolean any = false;
-                for (Protocol.Frame f : parser.feed(value)) {
-                    state.apply(f);
-                    any = true;
-                }
-                if (any) {
-                    setStatus("Connected" + (state.serial == null || state.serial.isEmpty() ? "." : " · " + state.serial));
-                    render();
-                }
-            });
-        }
-    };
-
-    private void send(byte[] frame) {
-        if (gatt == null || tx == null) return;
-        addLog("> " + Protocol.hex(frame));
-        gatt.writeCharacteristic(tx, frame, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
-    }
-
-    private void setMode(int mode) {
-        send(Protocol.setWorkMode(mode));
-    }
+    // ---------------------------------------------------------------- controls
 
     private void setFlag(int index, boolean rawOn) {
         if (state.switches == null) return;
         send(Protocol.setSwitch(state.switches, index, rawOn));
     }
 
+    private void toggle(int index) {
+        if (state.switches == null) return;
+        setFlag(index, !state.sw(index));
+    }
+
     /** A switch from the settings report. inverted = the wire value 0 means "on". */
-    private View flag(String name, int index, boolean inverted, String note) {
-        Button b = button(name, v -> {
-            if (state.switches == null) return;
-            setFlag(index, !state.sw(index));
-        });
-        binders.add(() -> {
-            boolean known = state.switches != null;
-            boolean on = known && (state.sw(index) != inverted);
-            b.setEnabled(known);
-            b.setText(name + (known ? (on ? ": on" : ": off") : ": ?") + (note == null ? "" : "\n" + note));
-            mark(b, on);
-        });
-        return b;
+    private View flag(String name, int index, boolean inverted, String noteText) {
+        Ui.ToggleRow r = new Ui.ToggleRow(this, name, noteText);
+        r.view.setOnClickListener(v -> toggle(index));
+        binders.add(() -> r.set(state.switches != null, state.switches != null && (state.sw(index) != inverted)));
+        return r.view;
     }
 
     private interface IntGet {
@@ -543,9 +469,9 @@ public class MainActivity extends Activity {
     }
 
     /** A setting with a short list of values; tapping it opens the list. */
-    private View picker(String name, String[] labels, int[] values, IntGet cur, IntSet set) {
-        Button b = button(name, null);
-        b.setOnClickListener(v -> {
+    private View picker(String name, String noteText, String[] labels, int[] values, IntGet cur, IntSet set) {
+        Ui.ValueRow r = new Ui.ValueRow(this, name, noteText);
+        r.view.setOnClickListener(v -> {
             int at = -1;
             for (int i = 0; i < values.length; i++) if (values[i] == cur.get()) at = i;
             new AlertDialog.Builder(this).setTitle(name)
@@ -556,31 +482,25 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Cancel", null).show();
         });
         binders.add(() -> {
-            String now = cur.get() < 0 ? "?" : "value " + cur.get();
+            String now = cur.get() < 0 ? "--" : "value " + cur.get();
             for (int i = 0; i < values.length; i++) if (values[i] == cur.get()) now = labels[i];
-            b.setText(name + ": " + now);
+            r.set(now);
         });
-        return b;
+        return r.view;
     }
 
-    private void confirm(String title, String message, Runnable yes) {
-        new AlertDialog.Builder(this).setTitle(title).setMessage(message)
+    private void confirm(String heading, String message, Runnable yes) {
+        new AlertDialog.Builder(this).setTitle(heading).setMessage(message)
             .setPositiveButton("Yes", (d, w) -> yes.run())
             .setNegativeButton("Cancel", null).show();
     }
 
-    private static final String[] ZONES = {"AC", "DC", "Flashlight", "USB"};
-
-    private String timerText() {
-        byte[] t = state.timer;
-        if (t == null) return "Timer: not reported yet";
+    private static String timerText(byte[] t) {
         int half = t[4] & 0xFF, pct = t[5] & 0xFF;
-        if (half == 0 && pct == 0) return "Timer: off. Tap to set one.";
         StringBuilder z = new StringBuilder();
         for (int i = 0; i < 4; i++) if (t[i] != 0) z.append(z.length() == 0 ? "" : ", ").append(ZONES[i]);
-        String when = (half > 0 ? "after " + span(half * 30) : "")
-            + (half > 0 && pct > 0 ? " or " : "") + (pct > 0 ? "at " + pct + " % battery" : "");
-        return "Timer: " + (z.length() == 0 ? "nothing" : z) + " off " + when + ". Tap to change.";
+        return (z.length() == 0 ? "Nothing" : z) + " off " + (half > 0 ? "after " + span(half * 30) : "")
+            + (half > 0 && pct > 0 ? " or " : "") + (pct > 0 ? "at " + pct + " % battery" : "") + ".";
     }
 
     /** Outputs, then a time, then a battery level; "none" for both clears the timer. */
@@ -608,53 +528,174 @@ public class MainActivity extends Activity {
             }).show();
     }
 
-    private void setHz(boolean sixty) {
-        if (state.switches == null) return;
-        send(Protocol.setSwitch(state.switches, Protocol.SW_AC_HZ, sixty));
+    // ---------------------------------------------------------------- scan
+
+    private void autoConnect() {
+        if (adapter == null || !adapter.isEnabled()) {
+            setStatus("Bluetooth is off");
+            return;
+        }
+        String saved = prefs.getString(PREF_ADDRESS, null);
+        if (saved != null) connect(saved);
+        else startScan();
     }
 
-    private void toggle(int index) {
-        if (state.switches == null) return;
-        send(Protocol.setSwitch(state.switches, index, !state.sw(index)));
+    private void toggleScan() {
+        if (!ready()) {
+            requestPermissions(PERMS, 1);
+            return;
+        }
+        if (linked || gatt != null) {
+            prefs.edit().remove(PREF_ADDRESS).apply();
+            closeGatt();
+            setStatus("Disconnected");
+        } else if (scanning) {
+            stopScan();
+            setStatus("Search stopped");
+        } else {
+            startScan();
+        }
     }
 
-    // ---------------------------------------------------------------- views
+    private final ScanCallback scanCb = new ScanCallback() {
+        @Override
+        public void onScanResult(int type, ScanResult r) {
+            String name = r.getScanRecord() == null ? null : r.getScanRecord().getDeviceName();
+            if (name == null) name = r.getDevice().getName();
+            if (name == null) return;
+            String address = r.getDevice().getAddress();
+            if (found.containsKey(address)) return;
+            found.put(address, name);
+            boolean likely = name.toLowerCase().contains("ugreen");
+            Ui.ValueRow row = new Ui.ValueRow(MainActivity.this, name, address);
+            row.set(likely ? "Connect" : "");
+            row.view.setOnClickListener(v -> connect(address));
+            if (likely) devices.addView(row.view, 0);
+            else devices.addView(row.view);
+        }
 
-    private int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
+        @Override
+        public void onScanFailed(int error) {
+            scanning = false;
+            setStatus("Search failed (code " + error + ")");
+        }
+    };
+
+    private void startScan() {
+        if (adapter == null || !adapter.isEnabled()) {
+            setStatus("Bluetooth is off");
+            return;
+        }
+        BluetoothLeScanner s = adapter.getBluetoothLeScanner();
+        if (s == null) return;
+        found.clear();
+        devices.removeAllViews();
+        scanning = true;
+        s.startScan(scanCb);
+        setStatus("Searching");
+        ui.postDelayed(() -> {
+            if (scanning) {
+                stopScan();
+                setStatus(found.isEmpty() ? "Nothing found" : "Tap the station to connect");
+            }
+        }, 20_000);
     }
 
-    private TextView text(String s, int sp, int color) {
-        TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextSize(sp);
-        t.setTextColor(color);
-        t.setPadding(0, dp(4), 0, dp(4));
-        return t;
+    private void stopScan() {
+        if (!scanning) return;
+        scanning = false;
+        BluetoothLeScanner s = adapter == null ? null : adapter.getBluetoothLeScanner();
+        if (s != null && ready()) s.stopScan(scanCb);
     }
 
-    private TextView header(String s) {
-        TextView t = text(s, 16, 0xFFFFFFFF);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setPadding(0, dp(18), 0, 0);
-        return t;
+    // ---------------------------------------------------------------- link
+
+    private void connect(String address) {
+        stopScan();
+        devices.removeAllViews();
+        closeGatt();
+        parser.reset();
+        BluetoothDevice d = adapter.getRemoteDevice(address);
+        gatt = d.connectGatt(this, false, gattCb, BluetoothDevice.TRANSPORT_LE);
+        prefs.edit().putString(PREF_ADDRESS, address).apply();
+        setStatus("Connecting");
     }
 
-    private Button button(String s, View.OnClickListener l) {
-        Button b = new Button(this);
-        b.setText(s);
-        b.setAllCaps(false);
-        b.setOnClickListener(l);
-        return b;
+    private void closeGatt() {
+        linked = false;
+        tx = null;
+        if (gatt != null) {
+            gatt.disconnect();
+            gatt.close();
+            gatt = null;
+        }
     }
 
-    private LinearLayout row() {
-        LinearLayout r = new LinearLayout(this);
-        r.setOrientation(LinearLayout.HORIZONTAL);
-        return r;
-    }
+    private final BluetoothGattCallback gattCb = new BluetoothGattCallback() {
+        @Override
+        public void onConnectionStateChange(BluetoothGatt g, int st, int newState) {
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+                g.requestMtu(500);
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                ui.post(() -> {
+                    if (g != gatt) return;
+                    closeGatt();
+                    setStatus("Connection lost (status " + st + ")");
+                });
+            }
+        }
 
-    private LinearLayout.LayoutParams weight() {
-        return new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        @Override
+        public void onMtuChanged(BluetoothGatt g, int mtu, int st) {
+            g.discoverServices();
+        }
+
+        @Override
+        public void onServicesDiscovered(BluetoothGatt g, int st) {
+            BluetoothGattService svc = g.getService(UUID.fromString(Protocol.SERVICE));
+            BluetoothGattCharacteristic rx = svc == null ? null : svc.getCharacteristic(UUID.fromString(Protocol.NOTIFY_CHAR));
+            BluetoothGattCharacteristic w = svc == null ? null : svc.getCharacteristic(UUID.fromString(Protocol.WRITE_CHAR));
+            BluetoothGattDescriptor cccd = rx == null ? null : rx.getDescriptor(UUID.fromString(Protocol.CCCD));
+            if (w == null || cccd == null) {
+                ui.post(() -> {
+                    prefs.edit().remove(PREF_ADDRESS).apply();
+                    closeGatt();
+                    setStatus("Not a PowerRoam station");
+                });
+                return;
+            }
+            tx = w;
+            g.setCharacteristicNotification(rx, true);
+            g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
+        }
+
+        @Override
+        public void onDescriptorWrite(BluetoothGatt g, BluetoothGattDescriptor d, int st) {
+            ui.post(() -> {
+                linked = true;
+                setStatus("Connected");
+                send(Protocol.requestSerial());
+                ui.postDelayed(() -> send(Protocol.requestVersions()), 600);
+            });
+        }
+
+        @Override
+        public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic c, byte[] value) {
+            ui.post(() -> {
+                if (logView.getVisibility() == View.VISIBLE) addLog("< " + Protocol.hexTrimmed(value));
+                boolean any = false;
+                for (Protocol.Frame f : parser.feed(value)) {
+                    state.apply(f);
+                    any = true;
+                }
+                if (any) render();
+            });
+        }
+    };
+
+    private void send(byte[] frame) {
+        if (gatt == null || tx == null) return;
+        addLog("> " + Protocol.hex(frame));
+        gatt.writeCharacteristic(tx, frame, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
     }
 }

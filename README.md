@@ -15,6 +15,14 @@ Protect blocks the sideloaded APK).
   F45) and switches the
   AC, DC and USB outputs.
 
+## Screen and help
+
+Since 2.0 the screen is a dashboard drawn with plain views (`Ui.java`,
+`GaugeView.java`): battery ring, power figures, output tiles, segmented
+controls and setting rows. The "?" button opens `Help.java`: getting started,
+everyday use, backup-power setup, troubleshooting, and what each reading and
+control means.
+
 ## Models
 
 Written for and tested on a GS1200 (PowerRoam 1200). The vendor app drives the

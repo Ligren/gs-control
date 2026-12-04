@@ -248,6 +248,11 @@ final class Protocol {
             return serial != null && serial.length() >= 3 ? serial.substring(1, 3) : "";
         }
 
+        /** The station sends two 15-character serials joined; the second is the one printed on it. */
+        String shortSerial() {
+            return serial != null && serial.length() == 30 ? serial.substring(15) : serial;
+        }
+
         String modelName() {
             switch (modelCode()) {
                 case "06":
