@@ -27,13 +27,27 @@ final class Protocol {
     static final String CCCD = "00002902-0000-1000-8000-00805f9b34fb";
 
     static final int CMD_FAULTS = 0x01;
+    static final int CMD_SELF_CHECK = 0x03;
     static final int CMD_SERIAL = 0x05;
+    static final int CMD_VERSIONS = 0x06;
     static final int CMD_TIMES = 0x09;
     static final int CMD_AC_POWER = 0x0b;
+    static final int CMD_PORTS = 0x0c;
     static final int CMD_TOTALS = 0x0f;
+    /** 0 high, 1 standard, 2 low. */
+    static final int CMD_SCREEN_LIGHT = 0x10;
+    /** 0 10 s, 1 30 s, 2 1 min, 3 5 min, 4 30 min, 5 never. */
+    static final int CMD_SCREEN_TIME = 0x11;
     static final int CMD_WORK_MODE = 0x12;
+    /** 0 off, 1 low, 2 high, 3 strobe, 4 SOS. */
+    static final int CMD_LAMP = 0x13;
+    /** 0 4 A, 1 6 A, 2 8 A. */
+    static final int CMD_DC_CURRENT = 0x14;
+    /** 0 5 %, 1 10 %, 2 20 %. */
+    static final int CMD_LOW_ALERT = 0x15;
     static final int CMD_SWITCHES = 0x16;
     static final int CMD_TIMER = 0x17;
+    static final int CMD_EXPANSION = 0x19;
 
     /** Work mode values the vendor app offers (2 is not used). */
     static final int MODE_STANDARD = 0;
@@ -41,11 +55,19 @@ final class Protocol {
     static final int MODE_ALWAYS_ON = 3;
 
     /** Positions inside the 12-byte switches report (cmd 16). */
+    static final int SW_QUIET = 0;
     static final int SW_USB = 2;
     static final int SW_DC = 3;
     /** 0 = 50 Hz, 1 = 60 Hz. */
     static final int SW_AC_HZ = 4;
+    static final int SW_WARNING_SOUND = 5;
+    static final int SW_UTURBO = 6;
     static final int SW_AC = 7;
+    /** Battery preservation: stops charging at 90 %, cuts outputs under 10 %. */
+    static final int SW_HEALTH = 8;
+    static final int SW_LOCK = 9;
+    /** Inverted on the wire: 0 = the key beep is ON. */
+    static final int SW_KEY_BEEP_OFF = 10;
     static final int SW_STANDBY = 11;
     static final int SWITCH_REPORT_LEN = 12;
 
@@ -79,6 +101,33 @@ final class Protocol {
 
     static byte[] setWorkMode(int mode) {
         return frame(CMD_WORK_MODE, new byte[] {(byte) mode});
+    }
+
+    static byte[] setByte(int cmd, int value) {
+        return frame(cmd, new byte[] {(byte) value});
+    }
+
+    static byte[] requestVersions() {
+        return frame(CMD_VERSIONS, new byte[0]);
+    }
+
+    static byte[] selfCheck() {
+        return frame(CMD_SELF_CHECK, new byte[] {1});
+    }
+
+    /** Half-hour counts the vendor app offers: 30 min, 1, 2, 4, 6, 12 h. */
+    static final int[] TIMER_HALF_HOURS = {1, 2, 4, 8, 12, 24};
+    static final int[] TIMER_PERCENTS = {50, 30, 20, 10};
+
+    /**
+     * Shut-off timer: the ticked outputs go off after halfHours x 30 min
+     * and/or when the battery falls to percent. Both 0 clears the timer.
+     */
+    static byte[] setTimer(boolean ac, boolean dc, boolean lamp, boolean usb, int halfHours, int percent) {
+        return frame(CMD_TIMER, new byte[] {
+            (byte) (ac ? 1 : 0), (byte) (dc ? 1 : 0), (byte) (lamp ? 1 : 0), (byte) (usb ? 1 : 0),
+            (byte) halfHours, (byte) percent
+        });
     }
 
     /** Asks for the serial number; harmless, and used as a hello after connecting. */
@@ -178,6 +227,16 @@ final class Protocol {
         byte[] switches;
         boolean timerOn;
         boolean timerKnown;
+        byte[] timer;
+        int screenLight = -1;
+        int screenTime = -1;
+        int lamp = -1;
+        int dcCurrent = -1;
+        int lowAlert = -1;
+        /** USB-C 1, USB-C 2, USB-A 1, USB-A 2, DC socket; null until reported. */
+        int[] portsW;
+        String versions;
+        final java.util.TreeMap<Integer, Integer> expansionSoc = new java.util.TreeMap<>();
         String serial;
         List<Integer> faults = new ArrayList<>();
 
@@ -232,13 +291,47 @@ final class Protocol {
                 case CMD_TIMER:
                     if (f.payload.length >= 6) {
                         timerKnown = true;
+                        timer = f.payload.clone();
                         timerOn = f.u8(4) > 0 || f.u8(5) > 0;
                     }
+                    break;
+                case CMD_SCREEN_LIGHT:
+                    if (f.payload.length >= 1) screenLight = f.u8(0);
+                    break;
+                case CMD_SCREEN_TIME:
+                    if (f.payload.length >= 1) screenTime = f.u8(0);
+                    break;
+                case CMD_LAMP:
+                    if (f.payload.length >= 1) lamp = f.u8(0);
+                    break;
+                case CMD_DC_CURRENT:
+                    if (f.payload.length >= 1) dcCurrent = f.u8(0);
+                    break;
+                case CMD_LOW_ALERT:
+                    if (f.payload.length >= 1) lowAlert = f.u8(0);
+                    break;
+                case CMD_PORTS:
+                    if (f.payload.length >= 10) {
+                        portsW = new int[] {f.u16(2), f.u16(0), f.u16(6), f.u16(4), f.u16(8)};
+                    }
+                    break;
+                case CMD_VERSIONS:
+                    if (f.payload.length >= 18) {
+                        versions = "BMU " + ver(f, 0) + "  BMS " + ver(f, 6) + "  Inverter DC " + ver(f, 12)
+                            + (f.payload.length >= 24 ? "  Inverter AC " + ver(f, 18) : "");
+                    }
+                    break;
+                case CMD_EXPANSION:
+                    if (f.payload.length >= 2) expansionSoc.put(f.u8(0), f.u8(1));
                     break;
                 default:
                     break;
             }
         }
+    }
+
+    private static String ver(Frame f, int at) {
+        return f.u8(at + 2) + "." + f.u8(at + 1) + "." + f.u8(at);
     }
 
     static String hex(byte[] b) {

@@ -22,8 +22,19 @@ GATT service `ABF0`, write to `ABF1`, notifications on `ABF2`. Frames are
 `5A A5 | addr(2) | cmd | len(2 LE) | payload | Modbus CRC16 (low byte first)`.
 The station pushes its state once notifications are enabled.
 
-Not implemented: Wi-Fi provisioning, firmware update, shut-off timer, screen
-and sound settings, expansion batteries.
+Also covered since 1.2: per-port watts, flashlight, standby, battery
+preservation, quiet mode, U-Turbo, DC charge current, low-battery alert,
+shut-off timer, screen brightness and timeout, key beep, warning sounds, child
+lock, self-check, firmware versions, expansion-battery charge.
+
+Left out on purpose: firmware update over Bluetooth, Wi-Fi provisioning and
+cloud control, account features.
+
+Tested on a real GS1200: reading everything above; writing work mode, AC
+on/off, frequency, screen brightness, key beep, timer set and clear. Not yet
+exercised on the device: standby, flashlight, child lock, battery
+preservation, quiet mode, U-Turbo, warning sounds, DC charge current,
+low-battery alert, screen timeout, self-check.
 
 ## Build and install
 

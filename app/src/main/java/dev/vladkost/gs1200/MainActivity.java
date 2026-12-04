@@ -3,6 +3,7 @@ package dev.vladkost.gs1200;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothGatt;
@@ -62,7 +63,8 @@ public class MainActivity extends Activity {
     private TextView status, battery, power, times, modeLine, faults, logView;
     private LinearLayout devices, controls;
     private Button scanBtn, acBtn, dcBtn, usbBtn, modeStd, modeEco, modeOn, hz50, hz60, logBtn;
-    private TextView hzLine;
+    private TextView hzLine, portsLine, infoLine;
+    private final java.util.List<Runnable> binders = new java.util.ArrayList<>();
     private String shown = "";
 
     @Override
@@ -122,6 +124,8 @@ public class MainActivity extends Activity {
         root.addView(battery);
         power = text("", 16, 0xFFFFFFFF);
         root.addView(power);
+        portsLine = text("", 14, 0xFF9AA4AE);
+        root.addView(portsLine);
         times = text("", 14, 0xFF9AA4AE);
         root.addView(times);
         faults = text("", 14, 0xFFFF6B6B);
@@ -150,6 +154,13 @@ public class MainActivity extends Activity {
         outs.addView(dcBtn, weight());
         outs.addView(usbBtn, weight());
         controls.addView(outs);
+        controls.addView(picker("Flashlight", new String[] {"Off", "Low", "High", "Strobe", "SOS"},
+            new int[] {0, 1, 2, 3, 4}, () -> state.lamp, v -> send(Protocol.setByte(Protocol.CMD_LAMP, v))));
+        Button standby = button("Standby: switch every output off", v -> confirm(
+            "Switch every output off?",
+            "AC, DC, USB and the flashlight all go off. Anything plugged in loses power.",
+            () -> setFlag(Protocol.SW_STANDBY, true)));
+        controls.addView(standby);
 
         controls.addView(header("AC frequency"));
         hzLine = text("", 14, 0xFF9AA4AE);
@@ -160,6 +171,41 @@ public class MainActivity extends Activity {
         hz.addView(hz50, weight());
         hz.addView(hz60, weight());
         controls.addView(hz);
+
+        controls.addView(header("Battery and charging"));
+        controls.addView(flag("Battery preservation", Protocol.SW_HEALTH, false,
+            "Stops charging at 90 % and cuts every output when the battery is under 10 %."));
+        controls.addView(flag("Quiet mode", Protocol.SW_QUIET, false,
+            "Charges more slowly so the fan stays quieter."));
+        controls.addView(flag("U-Turbo", Protocol.SW_UTURBO, false,
+            "Lets the AC sockets run devices above the rated wattage."));
+        controls.addView(picker("DC charge current", new String[] {"4 A", "6 A", "8 A"},
+            new int[] {0, 1, 2}, () -> state.dcCurrent, v -> send(Protocol.setByte(Protocol.CMD_DC_CURRENT, v))));
+        controls.addView(picker("Low-battery alert at", new String[] {"5 %", "10 %", "20 %"},
+            new int[] {0, 1, 2}, () -> state.lowAlert, v -> send(Protocol.setByte(Protocol.CMD_LOW_ALERT, v))));
+
+        controls.addView(header("Shut-off timer"));
+        Button timer = button("", v -> timerDialog());
+        binders.add(() -> timer.setText(timerText()));
+        controls.addView(timer);
+
+        controls.addView(header("Screen, sounds, lock"));
+        controls.addView(picker("Screen brightness", new String[] {"High", "Standard", "Low"},
+            new int[] {0, 1, 2}, () -> state.screenLight, v -> send(Protocol.setByte(Protocol.CMD_SCREEN_LIGHT, v))));
+        controls.addView(picker("Screen off", new String[] {"After 10 s", "After 30 s", "After 1 min", "After 5 min", "After 30 min", "Never"},
+            new int[] {0, 1, 2, 3, 4, 5}, () -> state.screenTime, v -> send(Protocol.setByte(Protocol.CMD_SCREEN_TIME, v))));
+        controls.addView(flag("Key beep", Protocol.SW_KEY_BEEP_OFF, true, null));
+        controls.addView(flag("Warning sounds", Protocol.SW_WARNING_SOUND, false, null));
+        controls.addView(flag("Child lock", Protocol.SW_LOCK, false, "Locks the buttons on the station."));
+
+        controls.addView(header("Maintenance"));
+        controls.addView(button("Run self-check", v -> {
+            send(Protocol.selfCheck());
+            setStatus("Self-check requested. Any problem shows above as a fault.");
+        }));
+        infoLine = text("", 13, 0xFF9AA4AE);
+        infoLine.setTextIsSelectable(true);
+        controls.addView(infoLine);
         root.addView(controls);
 
         logBtn = button("Show raw log", v -> {
@@ -183,7 +229,10 @@ public class MainActivity extends Activity {
     private String fingerprint() {
         return linked + "|" + scanning + "|" + state.batteryPercent + "|" + state.inputW + "|" + state.outputW + "|" + state.acW
             + "|" + state.chargeMin + "|" + state.dischargeMin + "|" + state.workMode + "|" + state.faults + "|" + state.timerOn
-            + "|" + (state.switches == null ? "" : Protocol.hex(state.switches));
+            + "|" + (state.switches == null ? "" : Protocol.hex(state.switches))
+            + "|" + (state.timer == null ? "" : Protocol.hex(state.timer)) + "|" + java.util.Arrays.toString(state.portsW)
+            + "|" + state.lamp + "|" + state.screenLight + "|" + state.screenTime + "|" + state.dcCurrent + "|" + state.lowAlert
+            + "|" + state.versions + "|" + state.expansionSoc + "|" + state.serial;
     }
 
     private void render() {
@@ -195,6 +244,7 @@ public class MainActivity extends Activity {
         battery.setVisibility(on ? View.VISIBLE : View.GONE);
         power.setVisibility(on ? View.VISIBLE : View.GONE);
         times.setVisibility(on ? View.VISIBLE : View.GONE);
+        portsLine.setVisibility(on ? View.VISIBLE : View.GONE);
         scanBtn.setText(on ? "Disconnect" : scanning ? "Stop searching" : "Find station");
         if (!on) {
             faults.setText("");
@@ -206,8 +256,16 @@ public class MainActivity extends Activity {
         String t = "";
         if (state.chargeMin > 0) t += "Full in about " + span(state.chargeMin) + ".  ";
         if (state.dischargeMin > 0 && state.outputW > 0) t += "Runs about " + span(state.dischargeMin) + " at this load.";
-        if (state.timerKnown && state.timerOn) t += "\nA shut-off timer is set on the station.";
+        if (state.timerKnown && state.timerOn) t += "\nA shut-off timer is set; see below.";
+        for (Map.Entry<Integer, Integer> e : state.expansionSoc.entrySet()) {
+            t += "\nExpansion battery " + e.getKey() + ": " + e.getValue() + " %";
+        }
         times.setText(t.trim());
+        int[] pw = state.portsW;
+        portsLine.setText(pw == null ? "" : "USB-C " + pw[0] + " / " + pw[1] + " W   USB-A " + pw[2] + " / " + pw[3] + " W   DC " + pw[4] + " W");
+        infoLine.setText((state.versions == null ? "Firmware: not reported yet." : "Firmware: " + state.versions)
+            + (state.serial == null ? "" : "\nSerial: " + state.serial));
+        for (Runnable b : binders) b.run();
         StringBuilder fl = new StringBuilder();
         for (int code : state.faults) fl.append(fl.length() == 0 ? "Fault: " : "\nFault: ").append(Faults.name(code));
         faults.setText(fl);
@@ -224,10 +282,12 @@ public class MainActivity extends Activity {
         outBtn(usbBtn, "USB", known, state.sw(Protocol.SW_USB));
 
         boolean sixty = state.sw(Protocol.SW_AC_HZ);
+        boolean acOn = state.sw(Protocol.SW_AC);
         hzLine.setText(!known ? "Not reported yet." : "Now: " + (sixty ? "60 Hz" : "50 Hz")
-            + ". It must match the wall supply (60 Hz in the US), or the station refuses mains.");
-        hz50.setEnabled(known);
-        hz60.setEnabled(known);
+            + ". It must match the wall supply (60 Hz in the US), or the station faults with F45 when AC is on."
+            + (acOn ? "\nTurn AC off to change it." : ""));
+        hz50.setEnabled(known && !acOn);
+        hz60.setEnabled(known && !acOn);
         mark(hz50, known && !sixty);
         mark(hz60, known && sixty);
     }
@@ -248,7 +308,8 @@ public class MainActivity extends Activity {
     }
 
     private static String span(int minutes) {
-        return minutes >= 60 ? (minutes / 60) + " h " + (minutes % 60) + " min" : minutes + " min";
+        if (minutes < 60) return minutes + " min";
+        return (minutes / 60) + " h" + (minutes % 60 == 0 ? "" : " " + (minutes % 60) + " min");
     }
 
     private void setStatus(String s) {
@@ -418,6 +479,7 @@ public class MainActivity extends Activity {
                 setStatus("Connected. Waiting for the station's readings...");
                 render();
                 send(Protocol.requestSerial());
+                ui.postDelayed(() -> send(Protocol.requestVersions()), 600);
             });
         }
 
@@ -446,6 +508,101 @@ public class MainActivity extends Activity {
 
     private void setMode(int mode) {
         send(Protocol.setWorkMode(mode));
+    }
+
+    private void setFlag(int index, boolean rawOn) {
+        if (state.switches == null) return;
+        send(Protocol.setSwitch(state.switches, index, rawOn));
+    }
+
+    /** A switch from the settings report. inverted = the wire value 0 means "on". */
+    private View flag(String name, int index, boolean inverted, String note) {
+        Button b = button(name, v -> {
+            if (state.switches == null) return;
+            setFlag(index, !state.sw(index));
+        });
+        binders.add(() -> {
+            boolean known = state.switches != null;
+            boolean on = known && (state.sw(index) != inverted);
+            b.setEnabled(known);
+            b.setText(name + (known ? (on ? ": on" : ": off") : ": ?") + (note == null ? "" : "\n" + note));
+            mark(b, on);
+        });
+        return b;
+    }
+
+    private interface IntGet {
+        int get();
+    }
+
+    private interface IntSet {
+        void set(int v);
+    }
+
+    /** A setting with a short list of values; tapping it opens the list. */
+    private View picker(String name, String[] labels, int[] values, IntGet cur, IntSet set) {
+        Button b = button(name, null);
+        b.setOnClickListener(v -> {
+            int at = -1;
+            for (int i = 0; i < values.length; i++) if (values[i] == cur.get()) at = i;
+            new AlertDialog.Builder(this).setTitle(name)
+                .setSingleChoiceItems(labels, at, (d, which) -> {
+                    set.set(values[which]);
+                    d.dismiss();
+                })
+                .setNegativeButton("Cancel", null).show();
+        });
+        binders.add(() -> {
+            String now = cur.get() < 0 ? "?" : "value " + cur.get();
+            for (int i = 0; i < values.length; i++) if (values[i] == cur.get()) now = labels[i];
+            b.setText(name + ": " + now);
+        });
+        return b;
+    }
+
+    private void confirm(String title, String message, Runnable yes) {
+        new AlertDialog.Builder(this).setTitle(title).setMessage(message)
+            .setPositiveButton("Yes", (d, w) -> yes.run())
+            .setNegativeButton("Cancel", null).show();
+    }
+
+    private static final String[] ZONES = {"AC", "DC", "Flashlight", "USB"};
+
+    private String timerText() {
+        byte[] t = state.timer;
+        if (t == null) return "Timer: not reported yet";
+        int half = t[4] & 0xFF, pct = t[5] & 0xFF;
+        if (half == 0 && pct == 0) return "Timer: off. Tap to set one.";
+        StringBuilder z = new StringBuilder();
+        for (int i = 0; i < 4; i++) if (t[i] != 0) z.append(z.length() == 0 ? "" : ", ").append(ZONES[i]);
+        String when = (half > 0 ? "after " + span(half * 30) : "")
+            + (half > 0 && pct > 0 ? " or " : "") + (pct > 0 ? "at " + pct + " % battery" : "");
+        return "Timer: " + (z.length() == 0 ? "nothing" : z) + " off " + when + ". Tap to change.";
+    }
+
+    /** Outputs, then a time, then a battery level; "none" for both clears the timer. */
+    private void timerDialog() {
+        boolean[] zones = {true, false, false, false};
+        byte[] t = state.timer;
+        if (t != null && ((t[4] | t[5]) != 0)) for (int i = 0; i < 4; i++) zones[i] = t[i] != 0;
+        new AlertDialog.Builder(this).setTitle("Switch off which outputs?")
+            .setMultiChoiceItems(ZONES, zones, (d, which, on) -> zones[which] = on)
+            .setNeutralButton("Clear timer", (d, w) -> send(Protocol.setTimer(false, false, false, false, 0, 0)))
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Next", (d, w) -> {
+                String[] times = {"No time limit", "After 30 min", "After 1 h", "After 2 h", "After 4 h", "After 6 h", "After 12 h"};
+                new AlertDialog.Builder(this).setTitle("After how long?")
+                    .setItems(times, (d2, ti) -> {
+                        int half = ti == 0 ? 0 : Protocol.TIMER_HALF_HOURS[ti - 1];
+                        String[] caps = {"No battery limit", "At 50 %", "At 30 %", "At 20 %", "At 10 %"};
+                        new AlertDialog.Builder(this).setTitle("Or when the battery falls to?")
+                            .setItems(caps, (d3, ci) -> {
+                                int pct = ci == 0 ? 0 : Protocol.TIMER_PERCENTS[ci - 1];
+                                boolean any = half > 0 || pct > 0;
+                                send(Protocol.setTimer(any && zones[0], any && zones[1], any && zones[2], any && zones[3], half, pct));
+                            }).show();
+                    }).show();
+            }).show();
     }
 
     private void setHz(boolean sixty) {
