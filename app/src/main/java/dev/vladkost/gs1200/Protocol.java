@@ -47,6 +47,8 @@ final class Protocol {
     static final int CMD_LOW_ALERT = 0x15;
     static final int CMD_SWITCHES = 0x16;
     static final int CMD_TIMER = 0x17;
+    /** GS2200 only: USB-C 3 and 4 and the RV socket. */
+    static final int CMD_PORTS_2200 = 0x18;
     static final int CMD_EXPANSION = 0x19;
 
     /** Work mode values the vendor app offers (2 is not used). */
@@ -235,6 +237,29 @@ final class Protocol {
         int lowAlert = -1;
         /** USB-C 1, USB-C 2, USB-A 1, USB-A 2, DC socket; null until reported. */
         int[] portsW;
+        /** GS2200: USB-C 3, USB-C 4, RV socket. */
+        int[] ports2200W;
+
+        /**
+         * The vendor app tells the stations apart by characters 2-3 of the
+         * serial: 06, 12 or 22. "" until the serial has arrived.
+         */
+        String modelCode() {
+            return serial != null && serial.length() >= 3 ? serial.substring(1, 3) : "";
+        }
+
+        String modelName() {
+            switch (modelCode()) {
+                case "06":
+                    return "GS600";
+                case "12":
+                    return "GS1200";
+                case "22":
+                    return "GS2200";
+                default:
+                    return "PowerRoam";
+            }
+        }
         String versions;
         final java.util.TreeMap<Integer, Integer> expansionSoc = new java.util.TreeMap<>();
         String serial;
@@ -317,9 +342,20 @@ final class Protocol {
                     break;
                 case CMD_VERSIONS:
                     if (f.payload.length >= 18) {
+                        // Which modules exist depends on the model, as in the vendor app.
+                        String m = modelCode();
+                        boolean big = m.equals("22");
+                        boolean hasAc = (m.equals("12") || big) && f.payload.length >= 24;
                         versions = "BMU " + ver(f, 0) + "  BMS " + ver(f, 6) + "  Inverter DC " + ver(f, 12)
-                            + (f.payload.length >= 24 ? "  Inverter AC " + ver(f, 18) : "");
+                            + (hasAc ? "  Inverter AC " + ver(f, 18) : "")
+                            + (big && f.payload.length >= 30 ? "  MPPT " + ver(f, 24) : "")
+                            + (big && f.payload.length >= 36 ? "  Exp. BMU " + ver(f, 30) : "")
+                            + (big && f.payload.length >= 42 ? "  Exp. BMS " + ver(f, 36) : "")
+                            + (big && f.payload.length >= 48 ? "  Exp. MPPT " + ver(f, 42) : "");
                     }
+                    break;
+                case CMD_PORTS_2200:
+                    if (f.payload.length >= 24) ports2200W = new int[] {f.u16(18), f.u16(20), f.u16(22)};
                     break;
                 case CMD_EXPANSION:
                     if (f.payload.length >= 2) expansionSoc.put(f.u8(0), f.u8(1));

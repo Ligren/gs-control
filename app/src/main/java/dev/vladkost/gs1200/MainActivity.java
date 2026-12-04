@@ -63,7 +63,7 @@ public class MainActivity extends Activity {
     private TextView status, battery, power, times, modeLine, faults, logView;
     private LinearLayout devices, controls;
     private Button scanBtn, acBtn, dcBtn, usbBtn, modeStd, modeEco, modeOn, hz50, hz60, logBtn;
-    private TextView hzLine, portsLine, infoLine;
+    private TextView hzLine, portsLine, infoLine, title;
     private final java.util.List<Runnable> binders = new java.util.ArrayList<>();
     private String shown = "";
 
@@ -107,7 +107,7 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(pad, pad * 2, pad, pad);
 
-        TextView title = text("UGREEN GS1200", 22, 0xFFFFFFFF);
+        title = text("UGREEN PowerRoam", 22, 0xFFFFFFFF);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
         status = text("", 14, 0xFF9AA4AE);
@@ -232,7 +232,7 @@ public class MainActivity extends Activity {
             + "|" + (state.switches == null ? "" : Protocol.hex(state.switches))
             + "|" + (state.timer == null ? "" : Protocol.hex(state.timer)) + "|" + java.util.Arrays.toString(state.portsW)
             + "|" + state.lamp + "|" + state.screenLight + "|" + state.screenTime + "|" + state.dcCurrent + "|" + state.lowAlert
-            + "|" + state.versions + "|" + state.expansionSoc + "|" + state.serial;
+            + "|" + state.versions + "|" + state.expansionSoc + "|" + state.serial + "|" + java.util.Arrays.toString(state.ports2200W);
     }
 
     private void render() {
@@ -262,7 +262,10 @@ public class MainActivity extends Activity {
         }
         times.setText(t.trim());
         int[] pw = state.portsW;
-        portsLine.setText(pw == null ? "" : "USB-C " + pw[0] + " / " + pw[1] + " W   USB-A " + pw[2] + " / " + pw[3] + " W   DC " + pw[4] + " W");
+        int[] px = state.modelCode().equals("22") ? state.ports2200W : null;
+        portsLine.setText(pw == null ? "" : "USB-C " + pw[0] + " / " + pw[1] + (px == null ? "" : " / " + px[0] + " / " + px[1])
+            + " W   USB-A " + pw[2] + " / " + pw[3] + " W   DC " + pw[4] + " W" + (px == null ? "" : "   RV " + px[2] + " W"));
+        title.setText("UGREEN " + state.modelName());
         infoLine.setText((state.versions == null ? "Firmware: not reported yet." : "Firmware: " + state.versions)
             + (state.serial == null ? "" : "\nSerial: " + state.serial));
         for (Runnable b : binders) b.run();
@@ -365,7 +368,7 @@ public class MainActivity extends Activity {
             if (found.containsKey(address)) return;
             found.put(address, name);
             final String label = name;
-            boolean likely = name.toLowerCase().contains("ugreen") || name.toLowerCase().contains("gs1200");
+            boolean likely = name.toLowerCase().contains("ugreen");
             Button b = button((likely ? "★ " : "") + label + "\n" + address, v -> connect(address));
             if (likely) devices.addView(b, 0);
             else devices.addView(b);
@@ -390,7 +393,7 @@ public class MainActivity extends Activity {
         devices.removeAllViews();
         scanning = true;
         s.startScan(scanCb);
-        setStatus("Searching. The station shows up as \"ugreen gs1200\"; tap it.");
+        setStatus("Searching. The station shows up as \"ugreen gs...\"; tap it.");
         render();
         ui.postDelayed(() -> {
             if (scanning) {

@@ -15,6 +15,15 @@ Protect blocks the sideloaded APK).
   F45) and switches the
   AC, DC and USB outputs.
 
+## Models
+
+Written for and tested on a GS1200 (PowerRoam 1200). The vendor app drives the
+GS600 and GS2200 with the same Bluetooth protocol and tells the three apart by
+characters 2-3 of the serial (06, 12, 22); this app does the same for the
+title, the firmware module list and the GS2200's extra ports (USB-C 3 and 4,
+RV socket) and expansion batteries. Neither of the other two has been tried
+on real hardware.
+
 ## Protocol
 
 Read from the JavaScript bundle inside PowerRoam 1.1.13; see `Protocol.java`.
