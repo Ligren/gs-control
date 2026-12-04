@@ -61,7 +61,9 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private TextView status, battery, power, times, modeLine, faults, logView;
     private LinearLayout devices, controls;
-    private Button scanBtn, acBtn, dcBtn, usbBtn, modeStd, modeEco, modeOn, logBtn;
+    private Button scanBtn, acBtn, dcBtn, usbBtn, modeStd, modeEco, modeOn, hz50, hz60, logBtn;
+    private TextView hzLine;
+    private String shown = "";
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -148,6 +150,16 @@ public class MainActivity extends Activity {
         outs.addView(dcBtn, weight());
         outs.addView(usbBtn, weight());
         controls.addView(outs);
+
+        controls.addView(header("AC frequency"));
+        hzLine = text("", 14, 0xFF9AA4AE);
+        controls.addView(hzLine);
+        LinearLayout hz = row();
+        hz50 = button("50 Hz", v -> setHz(false));
+        hz60 = button("60 Hz", v -> setHz(true));
+        hz.addView(hz50, weight());
+        hz.addView(hz60, weight());
+        controls.addView(hz);
         root.addView(controls);
 
         logBtn = button("Show raw log", v -> {
@@ -167,7 +179,17 @@ public class MainActivity extends Activity {
         return scroll;
     }
 
+    /** Everything the screen shows, so an unchanged report doesn't redraw it. */
+    private String fingerprint() {
+        return linked + "|" + scanning + "|" + state.batteryPercent + "|" + state.inputW + "|" + state.outputW + "|" + state.acW
+            + "|" + state.chargeMin + "|" + state.dischargeMin + "|" + state.workMode + "|" + state.faults + "|" + state.timerOn
+            + "|" + (state.switches == null ? "" : Protocol.hex(state.switches));
+    }
+
     private void render() {
+        String fp = fingerprint();
+        if (fp.equals(shown)) return;
+        shown = fp;
         boolean on = linked;
         controls.setVisibility(on ? View.VISIBLE : View.GONE);
         battery.setVisibility(on ? View.VISIBLE : View.GONE);
@@ -183,13 +205,15 @@ public class MainActivity extends Activity {
         power.setText("In " + watts(state.inputW) + "   Out " + watts(state.outputW) + "   AC " + watts(state.acW));
         String t = "";
         if (state.chargeMin > 0) t += "Full in about " + span(state.chargeMin) + ".  ";
-        if (state.dischargeMin > 0) t += "Runs about " + span(state.dischargeMin) + " at this load.";
+        if (state.dischargeMin > 0 && state.outputW > 0) t += "Runs about " + span(state.dischargeMin) + " at this load.";
         if (state.timerKnown && state.timerOn) t += "\nA shut-off timer is set on the station.";
         times.setText(t.trim());
-        faults.setText(state.faults.isEmpty() ? "" : "Fault codes: " + state.faults);
+        StringBuilder fl = new StringBuilder();
+        for (int code : state.faults) fl.append(fl.length() == 0 ? "Fault: " : "\nFault: ").append(Faults.name(code));
+        faults.setText(fl);
 
         modeLine.setText("Now: " + Protocol.modeName(state.workMode)
-            + (state.workMode == Protocol.MODE_ALWAYS_ON ? "" : "\nFor backup power, Always-On keeps the outputs from switching off."));
+            + (state.workMode == Protocol.MODE_ALWAYS_ON ? "" : ". For backup power use Always-On."));
         mark(modeStd, state.workMode == Protocol.MODE_STANDARD);
         mark(modeEco, state.workMode == Protocol.MODE_POWER_SAVING);
         mark(modeOn, state.workMode == Protocol.MODE_ALWAYS_ON);
@@ -198,6 +222,14 @@ public class MainActivity extends Activity {
         outBtn(acBtn, "AC", known, state.sw(Protocol.SW_AC));
         outBtn(dcBtn, "DC", known, state.sw(Protocol.SW_DC));
         outBtn(usbBtn, "USB", known, state.sw(Protocol.SW_USB));
+
+        boolean sixty = state.sw(Protocol.SW_AC_HZ);
+        hzLine.setText(!known ? "Not reported yet." : "Now: " + (sixty ? "60 Hz" : "50 Hz")
+            + ". It must match the wall supply (60 Hz in the US), or the station refuses mains.");
+        hz50.setEnabled(known);
+        hz60.setEnabled(known);
+        mark(hz50, known && !sixty);
+        mark(hz60, known && sixty);
     }
 
     private void outBtn(Button b, String name, boolean known, boolean on) {
@@ -392,7 +424,7 @@ public class MainActivity extends Activity {
         @Override
         public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic c, byte[] value) {
             ui.post(() -> {
-                addLog("< " + Protocol.hex(value));
+                if (logView.getVisibility() == View.VISIBLE) addLog("< " + Protocol.hexTrimmed(value));
                 boolean any = false;
                 for (Protocol.Frame f : parser.feed(value)) {
                     state.apply(f);
@@ -414,6 +446,11 @@ public class MainActivity extends Activity {
 
     private void setMode(int mode) {
         send(Protocol.setWorkMode(mode));
+    }
+
+    private void setHz(boolean sixty) {
+        if (state.switches == null) return;
+        send(Protocol.setSwitch(state.switches, Protocol.SW_AC_HZ, sixty));
     }
 
     private void toggle(int index) {

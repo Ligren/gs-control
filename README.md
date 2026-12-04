@@ -10,7 +10,9 @@ Protect blocks the sideloaded APK).
 - Plain Java, no dependencies, about 33 KB.
 - Shows battery percent, input / output / AC watts, time to full and time
   remaining, fault codes.
-- Sets the work mode (Standard / Power-Saving / Always-On) and switches the
+- Sets the work mode (Standard / Power-Saving / Always-On), the AC frequency
+  (50 / 60 Hz; it must match the wall supply or the station refuses mains with
+  F45) and switches the
   AC, DC and USB outputs.
 
 ## Protocol

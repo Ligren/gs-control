@@ -43,6 +43,8 @@ final class Protocol {
     /** Positions inside the 12-byte switches report (cmd 16). */
     static final int SW_USB = 2;
     static final int SW_DC = 3;
+    /** 0 = 50 Hz, 1 = 60 Hz. */
+    static final int SW_AC_HZ = 4;
     static final int SW_AC = 7;
     static final int SW_STANDBY = 11;
     static final int SWITCH_REPORT_LEN = 12;
@@ -240,9 +242,21 @@ final class Protocol {
     }
 
     static String hex(byte[] b) {
-        StringBuilder sb = new StringBuilder(b.length * 3);
-        for (byte x : b) sb.append(String.format("%02X ", x & 0xFF));
+        return hex(b, b.length);
+    }
+
+    static String hex(byte[] b, int n) {
+        StringBuilder sb = new StringBuilder(n * 3);
+        for (int i = 0; i < n; i++) sb.append(String.format("%02X ", b[i] & 0xFF));
         return sb.toString().trim();
+    }
+
+    /** The station pads every notification with zeros; the log shows it without them. */
+    static String hexTrimmed(byte[] b) {
+        int n = b.length;
+        while (n > 0 && b[n - 1] == 0) n--;
+        int pad = b.length - n;
+        return hex(b, n) + (pad > 0 ? " (+" + pad + " zero)" : "");
     }
 
     static String modeName(int mode) {
