@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>GS Control</title>
+<style>
+  :root { --bg:#0B0F14; --card:#141A22; --raised:#1C2430; --line:#263040; --text:#E8EDF3; --muted:#8B97A8;
+          --green:#34D399; --amber:#FBBF24; --red:#F87171; --blue:#60A5FA; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 20px 16px 48px; }
+  header { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:14px; }
+  h1 { font-size:22px; margin:0; font-weight:600; }
+  .status { color:var(--muted); font-size:13px; display:flex; align-items:center; gap:7px; margin-top:2px; }
+  .dot { width:9px; height:9px; border-radius:50%; background:var(--red); flex:none; }
+  .dot.on { background:var(--green); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:18px; padding:18px; margin-bottom:14px; }
+  .card h2 { font-size:12px; letter-spacing:.09em; text-transform:uppercase; color:var(--muted); margin:0 0 12px; font-weight:600; }
+  .hero { display:flex; gap:22px; align-items:center; flex-wrap:wrap; }
+  .pct { font-size:64px; font-weight:300; line-height:1; }
+  .pct small { font-size:22px; color:var(--muted); }
+  .caption { color:var(--muted); font-size:13px; text-transform:uppercase; letter-spacing:.08em; margin-top:6px; }
+  .stats { display:flex; gap:26px; flex:1; min-width:240px; }
+  .stat b { display:block; font-size:26px; font-weight:400; }
+  .stat span { color:var(--muted); font-size:12px; letter-spacing:.08em; text-transform:uppercase; }
+  .bar { height:8px; background:var(--raised); border-radius:4px; margin-top:14px; overflow:hidden; }
+  .bar i { display:block; height:100%; background:var(--green); width:0; transition:width .6s; }
+  .tiles { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+  button { font:inherit; color:inherit; cursor:pointer; border:1px solid var(--line); background:var(--raised); border-radius:12px; padding:10px 14px; }
+  button:disabled { opacity:.45; cursor:default; }
+  .tile { text-align:left; padding:14px; border-radius:14px; }
+  .tile b { display:block; font-size:22px; font-weight:400; margin-top:4px; }
+  .tile small { color:var(--muted); }
+  .tile.on { border-color:var(--green); background:#12261F; }
+  .tile.on b { color:var(--green); }
+  .seg { display:flex; background:var(--raised); border-radius:12px; padding:4px; gap:4px; }
+  .seg button { flex:1; border:0; background:transparent; color:var(--muted); }
+  .seg button.on { background:var(--green); color:#062016; font-weight:600; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:14px; padding:11px 0; border-top:1px solid var(--line); }
+  .row:first-of-type { border-top:0; }
+  .row p { margin:2px 0 0; color:var(--muted); font-size:13px; }
+  .sw { width:46px; height:26px; border-radius:13px; border:0; background:var(--line); position:relative; padding:0; flex:none; }
+  .sw::after { content:""; position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#B8C2D0; transition:left .15s; }
+  .sw.on { background:#1F6F54; } .sw.on::after { left:23px; background:var(--green); }
+  select { font:inherit; color:var(--green); background:var(--raised); border:1px solid var(--line); border-radius:10px; padding:6px 8px; }
+  .fault { background:#3A1418; border-color:var(--red); color:#FECACA; display:none; }
+  .hint { color:var(--muted); font-size:13px; margin:10px 0 0; }
+  .muted { color:var(--muted); font-size:13px; }
+  svg { width:100%; height:120px; display:block; }
+  #toast { position:fixed; left:50%; bottom:22px; transform:translateX(-50%); background:#3A1418; border:1px solid var(--red);
+           padding:10px 16px; border-radius:12px; display:none; max-width:90vw; }
+  @media (max-width:520px) { .pct { font-size:52px; } .stats { gap:18px; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1 id="title">GS Control</h1>
+      <div class="status"><span class="dot" id="dot"></span><span id="note">Loading</span></div>
+    </div>
+    <button id="release" title="Disconnects for 5 minutes so the phone app can connect">Release for phone</button>
+  </header>
+
+  <div class="card fault" id="fault"></div>
+
+  <div class="card">
+    <div class="hero">
+      <div>
+        <div class="pct"><span id="battery">--</span><small>%</small></div>
+        <div class="caption" id="caption"></div>
+      </div>
+      <div class="stats">
+        <div class="stat"><span>Input</span><b id="in" style="color:var(--blue)">--</b></div>
+        <div class="stat"><span>Output</span><b id="out" style="color:var(--amber)">--</b></div>
+        <div class="stat"><span>AC load</span><b id="acw">--</b></div>
+      </div>
+    </div>
+    <div class="bar"><i id="barfill"></i></div>
+    <p class="hint" id="eta"></p>
+  </div>
+
+  <div class="card">
+    <h2>Outputs</h2>
+    <div class="tiles">
+      <button class="tile" data-sw="ac"><small>AC</small><b>--</b><small class="w"></small></button>
+      <button class="tile" data-sw="dc"><small>DC</small><b>--</b><small class="w"></small></button>
+      <button class="tile" data-sw="usb"><small>USB</small><b>--</b><small class="w"></small></button>
+    </div>
+    <p class="hint" id="ports"></p>
+  </div>
+
+  <div class="card">
+    <h2>Work mode</h2>
+    <div class="seg" id="mode">
+      <button data-v="0">Standard</button><button data-v="1">Power-Saving</button><button data-v="3">Always-On</button>
+    </div>
+    <p class="hint">Always-On keeps the outputs on however little is plugged in. Use it for backup power.</p>
+  </div>
+
+  <div class="card">
+    <h2>AC frequency</h2>
+    <div class="seg" id="hz"><button data-v="50">50 Hz</button><button data-v="60">60 Hz</button></div>
+    <p class="hint">Must match the wall supply (60 Hz in the US). Turn AC off to change it.</p>
+  </div>
+
+  <div class="card">
+    <h2>Battery and charging</h2>
+    <div class="row"><div>Battery preservation<p>Stops charging at 90 %; cuts outputs under 10 %. The charger restarts at 89 %, so the relay clicks often.</p></div><button class="sw" data-sw="preservation"></button></div>
+    <div class="row"><div>Quiet mode<p>Charges more slowly so the fan stays quieter.</p></div><button class="sw" data-sw="quiet"></button></div>
+    <div class="row"><div>U-Turbo<p>Lets the AC sockets run devices above the rated wattage.</p></div><button class="sw" data-sw="uturbo"></button></div>
+    <div class="row"><div>Low-battery alert</div><select data-set="low_alert"><option value="0">5 %</option><option value="1">10 %</option><option value="2">20 %</option></select></div>
+    <div class="row"><div>DC charge current</div><select data-set="dc_current"><option value="0">4 A</option><option value="1">6 A</option><option value="2">8 A</option></select></div>
+  </div>
+
+  <div class="card">
+    <h2>Screen, sounds, lock</h2>
+    <div class="row"><div>Flashlight</div><select data-set="lamp"><option value="0">Off</option><option value="1">Low</option><option value="2">High</option><option value="3">Strobe</option><option value="4">SOS</option></select></div>
+    <div class="row"><div>Screen brightness</div><select data-set="screen_light"><option value="0">High</option><option value="1">Standard</option><option value="2">Low</option></select></div>
+    <div class="row"><div>Screen off</div><select data-set="screen_time"><option value="0">After 10 s</option><option value="1">After 30 s</option><option value="2">After 1 min</option><option value="3">After 5 min</option><option value="4">After 30 min</option><option value="5">Never</option></select></div>
+    <div class="row"><div>Key beep</div><button class="sw" data-sw="key_beep"></button></div>
+    <div class="row"><div>Child lock<p>Locks the buttons on the station.</p></div><button class="sw" data-sw="lock"></button></div>
+  </div>
+
+  <div class="card">
+    <h2>Last 24 hours</h2>
+    <svg id="chart" viewBox="0 0 600 120" preserveAspectRatio="none"></svg>
+    <p class="hint"><span style="color:var(--green)">Battery %</span> · <span style="color:var(--blue)">Input</span> · <span style="color:var(--amber)">Output</span> (watts scaled to the day's peak). History starts when the bridge starts.</p>
+  </div>
+
+  <div class="card">
+    <h2>Station</h2>
+    <div class="muted" id="info"></div>
+  </div>
+</main>
+<div id="toast"></div>
+<script>
+const $ = id => document.getElementById(id);
+let st = {}, connected = false, hold = 0;
+
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => t.style.display = 'none', 5000); }
+
+async function send(what, value) {
+  hold = Date.now() + 1500;
+  try {
+    const r = await fetch('/api/set', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ what, value }) });
+    const j = await r.json();
+    if (!j.ok) toast(j.error || 'The station did not take that.');
+  } catch (e) { toast('The bridge is not answering.'); }
+  setTimeout(refresh, 900);
+}
+
+function mins(m) { if (!m) return ''; const h = Math.floor(m / 60); return h ? h + ' h ' + (m % 60) + ' min' : m + ' min'; }
+function w(v) { return v == null ? '--' : v + ' W'; }
+
+function render(d) {
+  connected = d.connected; st = d.state || {};
+  $('dot').className = 'dot' + (connected ? ' on' : '');
+  $('note').textContent = d.note + (connected && d.age > 20 ? ' · last data ' + Math.round(d.age) + ' s ago' : '');
+  $('title').textContent = st.model ? 'UGREEN ' + st.model : 'GS Control';
+  $('battery').textContent = st.battery ?? '--';
+  $('barfill').style.width = (st.battery || 0) + '%';
+  $('barfill').style.background = st.battery < 10 ? 'var(--red)' : st.battery < 25 ? 'var(--amber)' : 'var(--green)';
+  const charging = st.input_w > 0, draining = st.output_w > 0 && !charging;
+  $('caption').textContent = !connected ? 'Not connected' : charging ? 'Charging' : draining ? 'On battery' : 'Idle';
+  $('eta').textContent = charging && st.battery < 100 && st.charge_min ? 'Full in about ' + mins(st.charge_min)
+    : draining && st.discharge_min ? 'Runs about ' + mins(st.discharge_min) : '';
+  $('in').textContent = w(st.input_w); $('out').textContent = w(st.output_w); $('acw').textContent = w(st.ac_w);
+  const p = st.ports_w || {};
+  const watts = { ac: st.ac_w, dc: p.dc, usb: (p.usbc1 || 0) + (p.usbc2 || 0) + (p.usba1 || 0) + (p.usba2 || 0) };
+  document.querySelectorAll('.tile').forEach(t => {
+    const k = t.dataset.sw, on = !!st[k];
+    t.className = 'tile' + (on ? ' on' : ''); t.querySelector('b').textContent = st[k] == null ? '--' : on ? 'On' : 'Off';
+    t.querySelector('.w').textContent = w(watts[k]); t.disabled = !connected;
+  });
+  $('ports').textContent = st.ports_w ? `USB-C ${p.usbc1} / ${p.usbc2} W · USB-A ${p.usba1} / ${p.usba2} W` : '';
+  if (Date.now() > hold) {
+    document.querySelectorAll('.sw').forEach(b => { b.className = 'sw' + (st[b.dataset.sw] ? ' on' : ''); b.disabled = !connected; });
+    document.querySelectorAll('select').forEach(s => { if (st[s.dataset.set] != null && document.activeElement !== s) s.value = st[s.dataset.set]; s.disabled = !connected; });
+    document.querySelectorAll('#mode button').forEach(b => { b.className = +b.dataset.v === st.mode ? 'on' : ''; b.disabled = !connected; });
+    document.querySelectorAll('#hz button').forEach(b => { b.className = +b.dataset.v === st.hz ? 'on' : ''; b.disabled = !connected || !!st.ac; });
+  }
+  const f = $('fault'), names = st.fault_names || [];
+  f.style.display = names.length ? 'block' : 'none'; f.textContent = names.join(' · ');
+  const v = st.versions ? Object.entries(st.versions).map(([k, x]) => k + ' ' + x).join(' · ') : '';
+  $('info').innerHTML = [st.serial && 'Serial ' + st.serial, v && 'Firmware: ' + v, d.address && 'Bluetooth ' + d.address,
+    st.timer_on ? 'A shut-off timer is set' : ''].filter(Boolean).join('<br>');
+}
+
+async function refresh() {
+  try { render(await (await fetch('/api/state')).json()); }
+  catch (e) { $('dot').className = 'dot'; $('note').textContent = 'The bridge is not answering'; }
+}
+
+async function chart() {
+  try {
+    const rows = await (await fetch('/api/history')).json();
+    if (rows.length < 2) return;
+    const t0 = rows[0][0], t1 = rows[rows.length - 1][0], span = Math.max(t1 - t0, 1);
+    const peak = Math.max(50, ...rows.map(r => Math.max(r[2], r[3])));
+    const line = (i, max, color) => `<polyline fill="none" stroke="${color}" stroke-width="1.6" vector-effect="non-scaling-stroke" points="${
+      rows.map(r => ((r[0] - t0) / span * 600).toFixed(1) + ',' + (116 - r[i] / max * 112).toFixed(1)).join(' ')}"/>`;
+    $('chart').innerHTML = line(2, peak, '#60A5FA') + line(3, peak, '#FBBF24') + line(1, 100, '#34D399');
+  } catch (e) {}
+}
+
+document.querySelectorAll('[data-sw]').forEach(b => b.onclick = () => {
+  const k = b.dataset.sw, next = !st[k];
+  if (k === 'ac' && !next && !confirm('Turn the AC output off? Anything plugged into the AC sockets loses power.')) return;
+  send(k, next);
+});
+document.querySelectorAll('select').forEach(s => s.onchange = () => send(s.dataset.set, +s.value));
+document.querySelectorAll('#mode button').forEach(b => b.onclick = () => send('mode', +b.dataset.v));
+document.querySelectorAll('#hz button').forEach(b => b.onclick = () => send('hz', +b.dataset.v));
+$('release').onclick = async () => {
+  await fetch('/api/release', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ seconds: 300 }) });
+  toast('Released for 5 minutes. Open the phone app now.'); refresh();
+};
+refresh(); chart(); setInterval(refresh, 2000); setInterval(chart, 60000);
+</script>
+</body>
+</html>

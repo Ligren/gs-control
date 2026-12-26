@@ -1,0 +1,13 @@
+[Unit]
+Description=GS Control bridge (UGREEN PowerRoam over Bluetooth)
+After=bluetooth.target network-online.target
+
+[Service]
+WorkingDirectory=%h/projects/gs-bridge
+ExecStart=%h/projects/gs-bridge/.venv/bin/python %h/projects/gs-bridge/gs_bridge.py
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target
